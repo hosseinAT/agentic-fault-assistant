@@ -1,0 +1,34 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - run: dotnet test AgenticFaultAssistant.sln -c Release
+  agent:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: services/agent } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e ".[dev]"
+      - run: ruff check . && ruff format --check .
+      - run: mypy
+      - run: pytest --cov=fault_agent
+  end-to-end:
+    needs: [api, agent]
+    runs-on: ubuntu-latest
+    env: { API_KEY: ci-key }
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f deploy/docker/compose.yaml up --build --detach --wait
+      - run: python3 scripts/smoke_test.py http://localhost:8080
+      - if: failure()
+        run: docker compose -f deploy/docker/compose.yaml logs

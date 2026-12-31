@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentic Fault Assistant</title>
+<style>
+  :root { --bg:#f4f5f3; --card:#fff; --ink:#1d2521; --mute:#5f6b65; --line:#d8ddd9; --accent:#0b6b50; --warn:#a34a00; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141917; --card:#1d2421; --ink:#e7ece9; --mute:#9aa8a1; --line:#33403a; --accent:#4fc39d; --warn:#f0a35e; } }
+  * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,sans-serif }
+  main { max-width:1080px; margin:auto; padding:32px 20px; display:grid; gap:20px; grid-template-columns:320px 1fr }
+  header { grid-column:1/-1 } h1 { margin:0; font-size:1.6rem } h2 { margin:0 0 12px; font-size:1.05rem } p { margin:4px 0 }
+  .mute { color:var(--mute) } section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:20px; min-width:0 }
+  label { display:block; margin-bottom:12px; font-size:.9rem } input,select,textarea,button { width:100%; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:9px }
+  button { background:var(--accent); color:var(--card); border:0; font-weight:600; cursor:pointer } button:disabled { opacity:.6 }
+  ol { list-style:none; margin:0; padding:0 } #steps li { padding:8px 0; border-bottom:1px solid var(--line) } #steps .off { color:var(--warn); font-weight:600 }
+  .bar { height:8px; background:var(--line); border-radius:4px; margin:4px 0 12px } .bar i { display:block; height:100%; background:var(--accent); border-radius:4px; transition:width .3s }
+  .right { display:grid; gap:20px } .notice { border-left:3px solid var(--warn); padding-left:12px } [hidden] { display:none }
+  @media (max-width:760px) { main { grid-template-columns:1fr } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Agentic Fault Assistant</h1><p class="mute">Demo mit simulierten Maschinendaten. Gibt Empfehlungen, steuert keine Maschinen.</p></header>
+  <section>
+    <h2>Störung melden</h2>
+    <form id="form">
+      <label>Maschine<select id="machine"><option>PRESS-07<option>PRESS-08<option>PRESS-09<option>PRESS-10<option>MILL-01<option>MILL-02<option>MILL-03<option>MILL-04</select></label>
+      <label>Beobachtung<textarea id="symptom" rows="3" required minlength="3">Ungewöhnliche Vibration am Hauptlager</textarea></label>
+      <label>API-Schlüssel<input id="key" type="password" autocomplete="off" placeholder="In der Entwicklung nicht nötig"></label>
+      <button>Untersuchung starten</button>
+    </form>
+    <p id="error" class="notice" role="alert" hidden></p>
+  </section>
+  <div class="right">
+    <section><h2>Hypothesen</h2><div id="hypotheses" class="mute">Noch keine Untersuchung.</div></section>
+    <section><h2>Untersuchungsschritte</h2><ol id="steps" aria-live="polite"></ol></section>
+    <section id="report" hidden></section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const node = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
+
+function showHypotheses(list) {
+  $('hypotheses').className = '';
+  $('hypotheses').replaceChildren(...list.flatMap(h => {
+    const bar = node('div', '', 'bar'), fill = document.createElement('i');
+    fill.style.width = `${h.probability * 100}%`; bar.append(fill);
+    return [node('div', `${h.label}: ${(h.probability * 100).toFixed(0)} %`), bar];
+  }));
+}
+function showReport({ message, data }) {
+  const items = (title, values) => { if (!values.length) return []; const ul = document.createElement('ul'); ul.append(...values.map(v => node('li', v))); return [node('h2', title), ul]; };
+  $('report').replaceChildren(node('h2', 'Ergebnis'), node('p', message), ...items('Prüfschritte', data.checks), ...items('Maßnahmen', data.actions),
+    ...(data.safetyNotice ? [node('p', data.safetyNotice, 'notice')] : []), ...(data.source ? [node('p', `Quelle: ${data.source}`, 'mute')] : []));
+  $('report').hidden = false;
+}
+function handle(step) {
+  if (step.data.hypotheses) showHypotheses(step.data.hypotheses);
+  if (step.type === 'report') showReport(step);
+  else if (step.type === 'error') fail(step.message);
+  else if (step.type !== 'tool_call') $('steps').append(node('li', step.message, step.data.state && step.data.state !== 'normal' ? 'off' : ''));
+}
+function fail(message) { $('error').textContent = message; $('error').hidden = false; }
+
+// fetch instead of EventSource, because EventSource cannot send the API key header.
+async function follow(url, headers) {
+  let last = 0, done = false;
+  for (let attempt = 0; attempt < 5 && !done; attempt++) {
+    try {
+      const response = await fetch(url, { headers: { ...headers, 'Last-Event-ID': last } });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = '';
+      for (let chunk; !(chunk = await reader.read()).done;) {
+        buffer += chunk.value;
+        const blocks = buffer.split('\n\n'); buffer = blocks.pop();
+        for (const block of blocks) {
+          last = Number(block.match(/^id: (\d+)/)[1]);
+          const step = JSON.parse(block.match(/^data: (.*)$/m)[1]);
+          handle(step);
+          done ||= step.type === 'report' || step.type === 'error';
+        }
+      }
+    } catch (error) { console.warn(error); }
+    if (!done) await new Promise(r => setTimeout(r, 1000));
+  }
+  if (!done) fail('Die Verbindung zum Server ist abgebrochen.');
+}
+$('form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = event.target.querySelector('button'), key = $('key').value, headers = key ? { 'X-Api-Key': key } : {};
+  button.disabled = true; $('error').hidden = $('report').hidden = true; $('steps').replaceChildren();
+  try {
+    const to = new Date(), from = new Date(to - 3600e3);
+    const response = await fetch('/api/incidents', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ machineId: $('machine').value, symptom: $('symptom').value, from, to }) });
+    if (!response.ok) { const p = await response.json().catch(() => ({})); fail(p.errors ? Object.values(p.errors).flat().join(' ') : p.title ?? `Fehler ${response.status}`); return; }
+    await follow(`${response.headers.get('Location')}/events`, headers);
+  } catch { fail('Der Server ist nicht erreichbar.'); }
+  finally { button.disabled = false; }
+});
+</script>
+</body>
+</html>

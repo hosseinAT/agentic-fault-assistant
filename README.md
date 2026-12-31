@@ -1,119 +1,104 @@
 # Agentic Fault Assistant
-**Agentic-AI-Assistent für industrielle Fehleranalyse – ASP.NET Core, Dependency Injection, Streaming und Unit-Tests**
 
-Dieses Portfolio-Projekt demonstriert einen modularen Backend-Aufbau für die nachvollziehbare Analyse industrieller Störungen. Der Schwerpunkt des .NET-Backends liegt ausdrücklich auf **ASP.NET Core 8**, **Dependency Injection (DI)**, **asynchronem Streaming mit Server-Sent Events (SSE)** und **automatisierten Unit-Tests mit xUnit und Moq**. Ein separater Python-Dienst bildet die Agenten- und Retrieval-Seite ab.
+Ein KI-Agent, der Störungen an Industriemaschinen schrittweise untersucht. Er wählt selbst, welchen Messwert er als Nächstes prüft, aktualisiert seine Hypothesen und liefert eine begründete Diagnose mit Prüfschritten.
 
-> Eigenständiges Portfolio-Projekt. Es wird nicht als Kundenprojekt oder produktiver Industrieeinsatz ausgegeben. Externe LLM-, Vektor- und Telemetrieanbieter sind Integrationspunkte und müssen für einen realen Betrieb konfiguriert und geprüft werden.
+**ASP.NET Core 8 · Python/FastAPI · SSE-Streaming · EF Core/SQLite · Docker · Kubernetes**
 
-## Technische Schwerpunkte
+![Oberfläche mit einer abgeschlossenen Untersuchung](docs/dashboard.png)
 
-### 1. ASP.NET Core 8
-- Minimal API mit REST-Endpunkten zum Anlegen und Abrufen von Störfällen.
-- Request-Validierung und strukturierte HTTP-Antworten.
-- Health-Check-Endpunkt und Swagger/OpenAPI-Oberfläche.
-- Asynchrone Verarbeitung mit `async/await` und `CancellationToken`.
+> Eigenständiges Portfolio-Projekt, kein Kundenprojekt und kein produktiver Einsatz. Die Maschinendaten sind simuliert. Der Code wurde mit Unterstützung eines KI-Assistenten entwickelt.
 
-### 2. Dependency Injection
-- Explizite Registrierung der Services in `Program.cs`.
-- Konstruktor-Injection für `IncidentService`, Repository, Gateway und Event-Bus.
-- Abstraktionen über Interfaces, damit Infrastruktur in Tests durch Mocks ersetzt werden kann.
-- Benannte `HttpClient`-Registrierung über `IHttpClientFactory`.
-- Beispielhafte Lebenszeiten: Singleton für gemeinsam genutzte Infrastruktur, Scoped für den Anwendungsservice.
+## Ergebnis
 
-### 3. Streaming und asynchrone Verarbeitung
-- SSE-Endpunkt: `GET /api/incidents/{id}/events`.
-- `IAsyncEnumerable<T>` zum fortlaufenden Lesen von Ereignissen.
-- `System.Threading.Channels` als asynchroner Event-Puffer mit begrenzter Kapazität.
-- `BackgroundService` als Host-Erweiterungspunkt für spätere Broker-Anbindung.
-- Flush nach jedem Ereignis, damit Clients neue Statusmeldungen zeitnah erhalten.
-- Cancellation-Unterstützung beim Abbruch der HTTP-Verbindung.
+2.000 simulierte Fälle mit Rauschen, schwachen Fehlern und teils irreführenden Störungsmeldungen:
 
-### 4. Unit-Tests
-- xUnit als Testframework und Moq für isolierte Abhängigkeiten.
-- Tests für Pflichtfeldvalidierung, ungültige Zeitbereiche und erfolgreichen Serviceablauf.
-- Verifikation, dass Repository und Gateway nur im Erfolgsfall aufgerufen werden.
-- Tests für Event-Publishing und Subscription im Streaming-Bus.
-- Ausführung: `dotnet test AgenticFaultAssistant.sln`.
+| Verfahren | Richtig | Geprüfte Signale |
+|---|---:|---:|
+| **Agent** | **88,6 %** | **4,27 von 7** |
+| Alle Signale prüfen | 88,6 % | 7 von 7 |
+| Nur Störungstext | 47,2 % | 0 |
 
-## Architekturüberblick
+Der Agent ist so treffsicher wie eine vollständige Prüfung und braucht dafür 39 % weniger Messungen. Simulator und Diagnosemodell teilen dieselben Annahmen über Fehlerbilder. Die Zahlen lassen sich deshalb **nicht** auf echte Maschinen übertragen. Schwächen und Verwechslungen stehen in der [vollständigen Auswertung](docs/evaluation.md).
 
-```text
-Client
-  | REST: POST /api/incidents
-  v
-ASP.NET Core Minimal API
-  | Dependency Injection
-  v
-IncidentService ----> IIncidentRepository
-  |
-  +---------------> IInvestigationGateway ----HTTP----> Python Agent Service
-  |
-  +---------------> IInvestigationEventBus
-                         |
-                         +---- Channel<T> ----> SSE endpoint
-                                                   |
-                                                   v
-                                                Client
+## Funktionsweise
+
+1. Die Störungsmeldung verschiebt die Anfangswahrscheinlichkeiten der acht Klassen (BM25-Suche in der Wissensbasis).
+2. Der Agent berechnet für jedes Signal den erwarteten Informationsgewinn und prüft das nützlichste.
+3. Die Signalanalyse vergleicht das Zeitfenster mit dem Zeitraum davor: erhöht, zu niedrig, schwankend, eingefroren oder unauffällig.
+4. Ein Bayes-Update passt die Hypothesen an. Der Agent hört auf, wenn er sicher genug ist oder weitere Messungen wenig bringen.
+5. Unter 70 % Sicherheit gibt er keine Diagnose aus, sondern meldet „nicht eindeutig“.
+
+Optional wählt ein Sprachmodell das nächste Signal. Es kann nur aus der Liste offener Signale wählen, ungültige Antworten werden verworfen. Dieser Teil ist mit simulierten Antworten getestet, nicht mit einem echten Modell.
+
+```mermaid
+flowchart LR
+  UI[Weboberfläche] -->|REST| API[ASP.NET Core API]
+  API -->|SSE| UI
+  API --> DB[(SQLite)]
+  API --> Q[Queue und Worker]
+  Q -->|NDJSON-Stream| A[Python-Agent]
+  A --> T[Telemetrie: Simulator oder CSV]
+  A --> K[Wissensbasis]
 ```
 
-## Repository-Struktur
+Entscheidungen und Grenzen: [docs/architektur.md](docs/architektur.md)
 
-- `src/Api` – ASP.NET Core API, Domain, Application Services, HTTP-Gateway, DI und SSE-Streaming.
-- `src/Api.Tests` – xUnit/Moq-Unit-Tests für Service- und Streaminglogik.
-- `services/agent` – Python FastAPI-Agent, Retrieval-Pipeline und Tests.
-- `deploy/docker` – Dockerfiles und Compose-Konfiguration.
-- `deploy/kubernetes` – Kubernetes Namespace, Deployments und Services.
-- `docs` – Architektur, API und Threat Model.
-- `.github/workflows/ci.yml` – CI-Pipeline für .NET und Python.
+## Starten
 
-## Lokaler Start
-
-Voraussetzungen: .NET 8 SDK, Python 3.11+ und Docker Compose.
+Mit Docker:
 
 ```bash
-dotnet restore AgenticFaultAssistant.sln
-dotnet test AgenticFaultAssistant.sln
-docker compose -f deploy/docker/compose.yaml up --build
+API_KEY=mein-schluessel docker compose -f deploy/docker/compose.yaml up --build
 ```
 
-API Health: `http://localhost:8080/health`
-Agent Health: `http://localhost:8090/health`
+Danach `http://localhost:8080` öffnen und den Schlüssel eintragen.
 
-## API-Beispiel
+Ohne Docker, mit .NET 8 SDK und Python 3.11+, in zwei Terminals:
 
-```http
-POST /api/incidents
-Content-Type: application/json
-
-{
-  "machineId": "PRESS-07",
-  "symptom": "Ungewöhnliche Vibration am Hauptlager",
-  "from": "2026-01-01T08:00:00Z",
-  "to": "2026-01-01T09:00:00Z"
-}
+```bash
+cd services/agent && pip install -e ".[dev]" && uvicorn --factory fault_agent.api:create_app --port 8090
 ```
 
-Nach dem Anlegen liefert die API `202 Accepted` mit der Incident-URL. Der Client kann anschließend den Ereignisstrom abonnieren:
-
-```http
-GET /api/incidents/{id}/events
-Accept: text/event-stream
+```bash
+cd src/Api && ASPNETCORE_ENVIRONMENT=Development dotnet run --urls http://localhost:8080
 ```
+
+Die API-Beschreibung liegt dann unter `http://localhost:8080/swagger`.
+
+## API
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| POST | `/api/incidents` | Störung melden, Antwort `202` |
+| GET | `/api/incidents` | Liste, Filter `machineId`, `limit` |
+| GET | `/api/incidents/{id}` | Status und Bericht |
+| GET | `/api/incidents/{id}/events` | Live-Schritte als SSE, fortsetzbar mit `Last-Event-ID` |
+| PUT | `/api/incidents/{id}/confirmation` | Tatsächliche Ursache eintragen |
+| GET | `/api/statistics` | Kennzahlen, auch bestätigte Diagnosen |
+| GET | `/health` | Zustand, ohne Schlüssel |
 
 ## Testen
 
 ```bash
-dotnet test AgenticFaultAssistant.sln --logger "console;verbosity=normal"
-cd services/agent
-python -m pip install -e ".[dev]"
-pytest -q
+dotnet test AgenticFaultAssistant.sln
 ```
 
-## Implementierungsstatus und Grenzen
+```bash
+cd services/agent && pytest && python -m fault_agent.evaluation
+```
 
-Die .NET-Beispiele zeigen konkrete ASP.NET-Core-Endpunkte, DI-Registrierungen, einen SSE-Stream, einen Channel-basierten Event-Bus und xUnit/Moq-Tests. Das Repository und der Agent sind als erweiterbare Referenzimplementierung angelegt. Der aktuelle Repository-Adapter ist In-Memory; der Event-Dispatcher ist ein Platzhalter für die spätere Broker-Integration. Die Agenten-/LLM-Laufzeit und eine produktive Vektordatenbank benötigen zusätzliche Konfiguration und Integrationstests. Ein .NET-Build oder Testlauf gilt erst dann als bestanden, wenn er tatsächlich mit dem .NET SDK ausgeführt wurde.
+```bash
+API_KEY=mein-schluessel python3 scripts/smoke_test.py http://localhost:8080
+```
 
-## Sicherheit
-- Keine Zugangsdaten oder API-Schlüssel im Quellcode speichern.
-- Für produktiven Einsatz Authentifizierung, Autorisierung, Rate Limiting und Auditierung ergänzen.
-- Das System gibt Diagnoseempfehlungen aus und führt keine Maschinensteuerbefehle aus.
+28 .NET-Tests (xUnit, Moq, Integrationstests mit echter SQLite-Datei) und 94 Python-Tests. Der Smoke-Test prüft das laufende Gesamtsystem.
+
+## Struktur
+
+```text
+src/Api            Domain, Application, Infrastructure, Endpoints, Weboberfläche
+src/Api.Tests      Unit- und Integrationstests
+services/agent     Agent, Signalanalyse, Wissensbasis, Auswertung
+deploy             Docker Compose und Kubernetes
+docs               Architektur, Betrieb, Auswertung
+```
