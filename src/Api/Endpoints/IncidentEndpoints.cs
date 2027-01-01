@@ -48,7 +48,8 @@ public static class IncidentEndpoints
     }
 
     private static async Task<IResult> StreamAsync(
-        Guid id, HttpContext context, IIncidentRepository repository, EventStream stream, CancellationToken ct)
+        Guid id, HttpContext context, IIncidentRepository repository, EventStream stream,
+        IConfiguration configuration, CancellationToken ct)
     {
         if (await repository.GetAsync(id, ct) is null) return Results.NotFound();
         _ = int.TryParse(context.Request.Headers["Last-Event-ID"], out var after);
@@ -59,8 +60,16 @@ public static class IncidentEndpoints
         await context.Response.Body.FlushAsync(ct);
         try
         {
-            await foreach (var step in stream.ReadAsync(id, Math.Max(after, 0), ct))
+            var heartbeat = TimeSpan.FromSeconds(configuration.GetValue("Stream:HeartbeatSeconds", 15.0));
+            await foreach (var step in stream.ReadAsync(id, Math.Max(after, 0), ct).WithHeartbeat(heartbeat, ct))
             {
+                if (step is null)
+                {
+                    // A comment line: ignored by clients, but keeps proxies from closing an idle connection.
+                    await context.Response.WriteAsync(": waiting\n\n", ct);
+                    await context.Response.Body.FlushAsync(ct);
+                    continue;
+                }
                 var payload = JsonSerializer.Serialize(
                     new { step.Type, step.Message, Data = JsonSerializer.Deserialize<JsonElement>(step.Data), step.At },
                     Json);

@@ -21,7 +21,7 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check . && ruff format --check .
       - run: mypy
-      - run: pytest --cov=fault_agent
+      - run: pytest --cov=fault_agent --cov-fail-under=85
   frontend:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: frontend } }

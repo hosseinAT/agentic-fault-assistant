@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import re
 import zlib
 from dataclasses import dataclass
@@ -26,6 +27,11 @@ class TelemetryUnavailable(Exception):
 class Window:
     reference: Array  # equally long period directly before the incident window
     current: Array
+
+    def __post_init__(self) -> None:
+        # NaN compares false with every limit and would silently count as "normal".
+        if not (np.isfinite(self.reference).all() and np.isfinite(self.current).all()):
+            raise ValueError("Window contains values that are not finite")
 
 
 class TelemetrySource(Protocol):
@@ -60,6 +66,8 @@ class Scenario:
     severity: float = 1.0
     onset: float = 0.3  # share of the window that passes before the fault starts
     noise: float = 1.0
+    missing: str | None = None  # signal on which the fault unexpectedly leaves no trace
+    unrelated: tuple[str, str, float] | None = None  # additional effect with another cause
 
 
 DEMO_MACHINES: dict[str, Scenario] = {
@@ -100,7 +108,10 @@ class SimulatedTelemetry:
         reference, current = series[:n].copy(), series[n:].copy()
 
         begin = min(int(n * scenario.onset), n - 1)
-        for name, shape, change in EFFECTS[scenario.fault]:
+        effects = [effect for effect in EFFECTS[scenario.fault] if effect[0] != scenario.missing]
+        if scenario.unrelated:
+            effects.append(scenario.unrelated)
+        for name, shape, change in effects:
             if name != signal:
                 continue
             tail = n - begin
@@ -117,7 +128,11 @@ class SimulatedTelemetry:
 
 
 class CsvTelemetry:
-    """Reads ``<root>/<machine>.csv`` with the columns timestamp, signal, value."""
+    """Reads ``<root>/<machine>.csv`` with the columns timestamp, signal, value.
+
+    Gaps written as empty fields or NaN are skipped. Any other unreadable row makes the signal
+    unavailable, because guessing what it meant could hide a fault.
+    """
 
     MIN_SAMPLES = 20
 
@@ -131,19 +146,26 @@ class CsvTelemetry:
         if not path.is_file():
             raise TelemetryUnavailable(f"Keine Messdaten für {machine_id}")
         begin = start - (end - start)
-        reference: list[float] = []
-        current: list[float] = []
+        rows: list[tuple[datetime, float]] = []
         with path.open(encoding="utf-8", newline="") as handle:
-            for row in csv.DictReader(handle):
-                if row["signal"] != signal:
-                    continue
-                time = datetime.fromisoformat(row["timestamp"])
-                if time.tzinfo is None:
-                    time = time.replace(tzinfo=UTC)
-                if begin <= time < start:
-                    reference.append(float(row["value"]))
-                elif start <= time <= end:
-                    current.append(float(row["value"]))
+            reader = csv.DictReader(handle)
+            try:
+                for row in reader:
+                    if row["signal"] != signal:
+                        continue
+                    value = float(row["value"] or "nan")
+                    time = datetime.fromisoformat(row["timestamp"])
+                    if time.tzinfo is None:
+                        time = time.replace(tzinfo=UTC)
+                    if begin <= time <= end and math.isfinite(value):
+                        rows.append((time, value))
+            except (KeyError, TypeError, ValueError) as error:
+                raise TelemetryUnavailable(
+                    f"Messdatei für {machine_id} fehlerhaft in Zeile {reader.line_num}"
+                ) from error
+        rows.sort(key=lambda row: row[0])  # the noise estimate depends on the order
+        reference = [value for time, value in rows if time < start]
+        current = [value for time, value in rows if time >= start]
         if min(len(reference), len(current)) < self.MIN_SAMPLES:
             raise TelemetryUnavailable(f"Zu wenige Messwerte für {signal}")
         return Window(np.array(reference), np.array(current))

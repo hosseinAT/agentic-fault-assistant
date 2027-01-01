@@ -15,7 +15,8 @@ public interface IIncidentRepository
     /// <summary>Stores the event together with all pending changes to tracked incidents.</summary>
     Task AddEventAsync(InvestigationEvent investigationEvent, CancellationToken ct);
     Task<IReadOnlyList<InvestigationEvent>> GetEventsAsync(Guid incidentId, int after, CancellationToken ct);
-    Task ClearEventsAsync(Guid incidentId, CancellationToken ct);
+    /// <summary>Returns 0 if there are no events yet.</summary>
+    Task<int> GetLastSequenceAsync(Guid incidentId, CancellationToken ct);
 }
 
 public sealed record AgentEvent(string Type, string Message, JsonElement Data);

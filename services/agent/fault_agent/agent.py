@@ -75,7 +75,7 @@ class InvestigationAgent:
                 unavailable.append(signal)
                 yield Event("observation", str(error), {"signal": signal, "state": "unavailable"})
                 continue
-            finding = findings[signal] = analyze(window)
+            finding = findings[signal] = analyze(window, spec.noise)
             belief = update(belief, signal, finding.state)
             yield Event(
                 "observation",

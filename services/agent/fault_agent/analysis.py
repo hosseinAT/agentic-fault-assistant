@@ -29,12 +29,17 @@ def _step_noise(values: Array) -> float:
     return 1.4826 * mad / float(np.sqrt(2))
 
 
-def analyze(window: Window) -> Finding:
+def analyze(window: Window, typical_noise: float) -> Finding:
+    """Classifies the window.
+
+    Coarse sensors often repeat the same value, which makes the measured noise zero and every
+    small step look huge. The typical noise of the signal is therefore the lower limit.
+    """
     reference, current = window.reference, window.current
     # Faults develop during the window, so its last third says most about the present state.
     recent = current[-max(len(current) // 3, 5) :]
     ref_level, level = float(np.median(reference)), float(np.median(recent))
-    ref_noise = max(_step_noise(reference), abs(ref_level) * 1e-6, 1e-9)
+    ref_noise = max(_step_noise(reference), typical_noise)
     noise = _step_noise(recent)
     ratio = noise / ref_noise
     shift = (level - ref_level) / ref_noise

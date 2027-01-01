@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -17,7 +18,7 @@ from .agent import InvestigationAgent
 from .domain import FAULTS, HEALTHY, SIGNALS
 from .planner import Belief, InformationGainPlanner, Planner
 from .retrieval import KnowledgeBase
-from .telemetry import Scenario, SimulatedTelemetry
+from .telemetry import EFFECTS, Scenario, SimulatedTelemetry
 
 START, END = datetime(2026, 1, 1, 8, tzinfo=UTC), datetime(2026, 1, 1, 9, tzinfo=UTC)
 
@@ -51,6 +52,7 @@ class Outcome:
     confidence: float
     calls: int
     symptom_only: str
+    missing: bool
 
 
 def symptom_for(fault: str, rng: np.random.Generator) -> str:
@@ -62,7 +64,16 @@ def symptom_for(fault: str, rng: np.random.Generator) -> str:
     return str(rng.choice(SPECIFIC[source]))
 
 
-def run(planner: Planner, per_fault: int, seed: int) -> list[Outcome]:
+def deviation(fault: str, rng: np.random.Generator) -> dict[str, Any]:
+    """One way in which reality differs from what the diagnostic model expects."""
+    affected = [signal for signal, _, _ in EFFECTS[fault]]
+    if len(affected) > 1 and rng.random() < 0.5:
+        return {"missing": str(rng.choice(affected))}
+    others = [signal for signal in SIGNALS if signal not in affected]
+    return {"unrelated": (str(rng.choice(others)), "shift", float(rng.choice([-0.3, 0.3])))}
+
+
+def run(planner: Planner, per_fault: int, seed: int, deviating: bool = False) -> list[Outcome]:
     rng = np.random.default_rng(seed)
     knowledge = KnowledgeBase()
     outcomes = []
@@ -73,6 +84,7 @@ def run(planner: Planner, per_fault: int, seed: int) -> list[Outcome]:
                 severity=float(rng.uniform(0.15, 1.2)),
                 onset=float(rng.uniform(0.0, 0.7)),
                 noise=float(rng.uniform(0.8, 1.6)),
+                **(deviation(fault, rng) if deviating else {}),
             )
             symptom = symptom_for(fault, rng)
             telemetry = SimulatedTelemetry({"M": scenario}, seed=seed * 100_000 + index)
@@ -88,6 +100,7 @@ def run(planner: Planner, per_fault: int, seed: int) -> list[Outcome]:
                     report["confidence"],
                     sum(e.type == "tool_call" for e in events),
                     max(prior, key=lambda f: prior[f]),
+                    scenario.missing is not None,
                 )
             )
     return outcomes
@@ -95,6 +108,15 @@ def run(planner: Planner, per_fault: int, seed: int) -> list[Outcome]:
 
 def share(flags: list[bool]) -> str:
     return f"{100 * sum(flags) / len(flags):.1f} %" if flags else "–"
+
+
+def share_with_interval(flags: list[bool]) -> str:
+    """Share with its 95 % Wilson confidence interval."""
+    n, z = len(flags), 1.96
+    p = sum(flags) / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return f"{100 * p:.1f} % ({100 * (centre - half):.1f} bis {100 * (centre + half):.1f})"
 
 
 def render(per_fault: int, seed: int) -> str:
@@ -113,21 +135,42 @@ def render(per_fault: int, seed: int) -> str:
         "",
         "## Vergleich",
         "",
-        "| Verfahren | Richtig | Falsch | Nicht eindeutig | Geprüfte Signale |",
+        "| Verfahren | Richtig (95-%-Intervall) | Falsch | Nicht eindeutig | Geprüfte Signale |",
         "|---|---:|---:|---:|---:|",
     ]
     for name, results in (("Agent (Informationsgewinn)", agent), ("Alle Signale prüfen", full)):
         out.append(
-            f"| {name} | {share([r.predicted == r.truth for r in results])} "
+            f"| {name} | {share_with_interval([r.predicted == r.truth for r in results])} "
             f"| {share([r.predicted not in (None, r.truth) for r in results])} "
             f"| {share([r.predicted is None for r in results])} "
             f"| {np.mean([r.calls for r in results]):.2f} von {len(SIGNALS)} |"
         )
     symptom_right = [r.symptom_only == r.truth for r in agent]
     out.append(
-        f"| Nur Störungstext | {share(symptom_right)} "
+        f"| Nur Störungstext | {share_with_interval(symptom_right)} "
         f"| {share([not right for right in symptom_right])} | – | 0 |"
     )
+    deviating = run(InformationGainPlanner(), per_fault, seed, deviating=True)
+    out += [
+        "",
+        "## Wenn die Annahmen nicht stimmen",
+        "",
+        "Derselbe Versuch mit einer Abweichung je Fall: Entweder fehlt ein typisches Merkmal des "
+        "Fehlers, oder ein unbeteiligtes Signal ist aus anderem Grund um 30 % verschoben.",
+        "",
+        "| Abweichung | Fälle | Richtig (95-%-Intervall) | Falsch | Nicht eindeutig |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for name, part in (
+        ("Merkmal fehlt", [r for r in deviating if r.missing]),
+        ("Fremdes Signal gestört", [r for r in deviating if not r.missing]),
+    ):
+        out.append(
+            f"| {name} | {len(part)} "
+            f"| {share_with_interval([r.predicted == r.truth for r in part])} "
+            f"| {share([r.predicted not in (None, r.truth) for r in part])} "
+            f"| {share([r.predicted is None for r in part])} |"
+        )
     out += ["", "## Nach Fehlerstärke", "", "| Stärke | Fälle | Richtig |", "|---|---:|---:|"]
     for low, high in ((0.15, 0.4), (0.4, 0.7), (0.7, 1.21)):
         part = [r for r in agent if low <= r.severity < high and r.truth != HEALTHY]

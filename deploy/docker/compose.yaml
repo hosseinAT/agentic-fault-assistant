@@ -6,6 +6,7 @@ services:
     environment:
       Security__ApiKey: ${API_KEY:?Bitte API_KEY setzen}
       Agent__BaseUrl: http://agent:8090/
+      RateLimit__PerMinute: ${RATE_LIMIT:-120}
     volumes: ["incidents:/data"]
     depends_on:
       agent: { condition: service_healthy }

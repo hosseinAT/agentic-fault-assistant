@@ -43,9 +43,25 @@ public sealed class InvestigationWorker(
             }
             catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                // One broken incident must not stop the worker. It stays unfinished and is retried on restart.
+                // One broken incident must not stop the worker.
                 logger.LogError(error, "Unexpected error in investigation {IncidentId}", id);
+                await AbortAsync(id, ct);
             }
         });
+    }
+
+    private async Task AbortAsync(Guid id, CancellationToken ct)
+    {
+        try
+        {
+            // A new scope, because the failed one may hold changes that cannot be saved.
+            await using var scope = scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<InvestigationProcessor>()
+                .AbortAsync(id, "Bei der Untersuchung ist ein interner Fehler aufgetreten.", ct);
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogError(error, "Investigation {IncidentId} stays open and is resumed after a restart", id);
+        }
     }
 }

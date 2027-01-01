@@ -37,6 +37,7 @@ afterEach(() => vi.unstubAllGlobals())
 describe('SseParser', () => {
   it('waits for the end of an event', () => {
     const parser = new SseParser()
+    expect(parser.push(': waiting\n\n')).toEqual([])
     expect(parser.push('id: 4\ndata: {"a"')).toEqual([])
     expect(parser.push(':1}\n\n')).toEqual([{ id: 4, data: '{"a":1}' }])
   })

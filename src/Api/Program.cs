@@ -45,9 +45,19 @@ builder.Services.AddRateLimiter(options =>
 var app = builder.Build();
 
 await using (var scope = app.Services.CreateAsyncScope())
-    await scope.ServiceProvider.GetRequiredService<IncidentDbContext>().Database.EnsureCreatedAsync();
+    await scope.ServiceProvider.GetRequiredService<IncidentDbContext>().Database.MigrateAsync();
 
 app.UseExceptionHandler();
+app.Use((context, next) =>
+{
+    var headers = context.Response.Headers;
+    headers.XContentTypeOptions = "nosniff";
+    headers["Referrer-Policy"] = "no-referrer";
+    // Swagger UI needs inline scripts and is only available in Development.
+    if (!app.Environment.IsDevelopment())
+        headers.ContentSecurityPolicy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+    return next(context);
+});
 app.UseRateLimiter();
 app.UseDefaultFiles();
 app.UseStaticFiles();

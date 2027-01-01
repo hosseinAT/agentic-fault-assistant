@@ -74,6 +74,6 @@ public sealed class IncidentRepository(IncidentDbContext db) : IIncidentReposito
             .Where(e => e.IncidentId == incidentId && e.Sequence > after)
             .OrderBy(e => e.Sequence).ToListAsync(ct);
 
-    public Task ClearEventsAsync(Guid incidentId, CancellationToken ct) =>
-        db.Events.Where(e => e.IncidentId == incidentId).ExecuteDeleteAsync(ct);
+    public async Task<int> GetLastSequenceAsync(Guid incidentId, CancellationToken ct) =>
+        await db.Events.Where(e => e.IncidentId == incidentId).MaxAsync(e => (int?)e.Sequence, ct) ?? 0;
 }

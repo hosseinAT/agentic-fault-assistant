@@ -1,12 +1,14 @@
 # Agentic Fault Assistant
 
+[![CI](https://github.com/hosseinAT/agentic-fault-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/hosseinAT/agentic-fault-assistant/actions/workflows/ci.yml)
+
 Ein KI-Agent, der Störungen an Industriemaschinen schrittweise untersucht. Er wählt selbst, welchen Messwert er als Nächstes prüft, aktualisiert seine Hypothesen und liefert eine begründete Diagnose mit Prüfschritten.
 
 **Vue 3/TypeScript · ASP.NET Core 8 · Python/FastAPI · SSE-Streaming · EF Core/SQLite · Docker · Kubernetes**
 
 ![Oberfläche mit einer abgeschlossenen Untersuchung](docs/dashboard.png)
 
-> Eigenständiges Portfolio-Projekt, kein Kundenprojekt und kein produktiver Einsatz. Die Maschinendaten sind simuliert. Der Code wurde mit Unterstützung eines KI-Assistenten entwickelt.
+> Eigenständiges Portfolio-Projekt, kein Kundenprojekt und kein produktiver Einsatz. Die Maschinendaten sind simuliert.
 
 ## Ergebnis
 
@@ -14,11 +16,15 @@ Ein KI-Agent, der Störungen an Industriemaschinen schrittweise untersucht. Er w
 
 | Verfahren | Richtig | Geprüfte Signale |
 |---|---:|---:|
-| **Agent** | **88,6 %** | **4,27 von 7** |
-| Alle Signale prüfen | 88,6 % | 7 von 7 |
+| **Agent** | **88,3 %** | **4,29 von 7** |
+| Alle Signale prüfen | 88,3 % | 7 von 7 |
 | Nur Störungstext | 47,2 % | 0 |
 
-Der Agent ist so treffsicher wie eine vollständige Prüfung und braucht dafür 39 % weniger Messungen. Simulator und Diagnosemodell teilen dieselben Annahmen über Fehlerbilder. Die Zahlen lassen sich deshalb **nicht** auf echte Maschinen übertragen. Schwächen und Verwechslungen stehen in der [vollständigen Auswertung](docs/evaluation.md).
+Der Agent ist so treffsicher wie eine vollständige Prüfung und braucht dafür 39 % weniger Messungen.
+
+**Grenzen der Aussage.** Simulator und Diagnosemodell teilen dieselben Annahmen über Fehlerbilder. Stimmen diese nicht, sinkt der Anteil richtiger Diagnosen: auf 59,3 %, wenn ein typisches Merkmal fehlt, und auf 71,1 %, wenn ein fremdes Signal gestört ist. Auf echte Maschinen lassen sich die Zahlen nicht übertragen. Alle Details stehen in der [Auswertung](docs/evaluation.md).
+
+Im Lasttest wurden alle 600 Untersuchungen abgeschlossen, bei 10 gleichzeitigen im Median nach 53 ms ([Messung](docs/leistung.md)).
 
 ## Funktionsweise
 
@@ -27,6 +33,8 @@ Der Agent ist so treffsicher wie eine vollständige Prüfung und braucht dafür 
 3. Die Signalanalyse vergleicht das Zeitfenster mit dem Zeitraum davor: erhöht, zu niedrig, schwankend, eingefroren oder unauffällig.
 4. Ein Bayes-Update passt die Hypothesen an. Der Agent hört auf, wenn er sicher genug ist oder weitere Messungen wenig bringen.
 5. Unter 70 % Sicherheit gibt er keine Diagnose aus, sondern meldet „nicht eindeutig“.
+
+Ein Beispiel zum Nachrechnen: [docs/diagnoseverfahren.md](docs/diagnoseverfahren.md)
 
 Optional wählt ein Sprachmodell das nächste Signal. Es kann nur aus der Liste offener Signale wählen, ungültige Antworten werden verworfen. Dieser Teil ist mit simulierten Antworten getestet, nicht mit einem echten Modell.
 
@@ -117,7 +125,7 @@ cd frontend && npm run lint && npm test
 cd frontend && npx playwright install chromium && API_KEY=mein-schluessel npm run e2e
 ```
 
-28 .NET-Tests (xUnit, Moq, Integrationstests mit echter SQLite-Datei), 95 Python-Tests und 21 Frontend-Tests (Vitest). Smoke-Test und Browsertest (Playwright) prüfen das laufende Gesamtsystem.
+32 .NET-Tests (xUnit, Moq, Integrationstests mit echter SQLite-Datei), 100 Python-Tests und 21 Frontend-Tests (Vitest). Smoke-Test und Browsertest (Playwright) prüfen das laufende Gesamtsystem.
 
 ## Struktur
 
@@ -127,5 +135,6 @@ src/Api.Tests      Unit- und Integrationstests
 frontend           Vue-Oberfläche mit Unit- und Browsertests
 services/agent     Agent, Signalanalyse, Wissensbasis, Auswertung
 deploy             Docker Compose und Kubernetes
-docs               Architektur, Betrieb, Auswertung
+scripts            Smoke-Test und Lasttest
+docs               Architektur, Diagnoseverfahren, Auswertung, Leistung, Betrieb
 ```

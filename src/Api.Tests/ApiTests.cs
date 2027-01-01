@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
@@ -13,13 +14,14 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace AgenticFaultAssistant.Api.Tests;
 
 /// <summary>Runs the real application with a real SQLite file. Only the agent is replaced.</summary>
-public sealed class ApiFactory(string database, IInvestigationGateway gateway, int perMinute = 1000) : WebApplicationFactory<Program>
+public sealed class ApiFactory(string database, IInvestigationGateway gateway, int perMinute = 1000, double heartbeat = 15) : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Production");
         builder.UseSetting("Security:ApiKey", "test-key");
         builder.UseSetting("RateLimit:PerMinute", perMinute.ToString());
+        builder.UseSetting("Stream:HeartbeatSeconds", heartbeat.ToString(CultureInfo.InvariantCulture));
         builder.UseSetting("ConnectionStrings:Incidents", $"Data Source={database};Pooling=False");
         builder.ConfigureTestServices(services =>
         {
@@ -43,6 +45,12 @@ public sealed class FakeGateway(Task? hold = null) : IInvestigationGateway
         if (hold is not null) await hold.WaitAsync(ct);
         yield return new("report", "Lagerverschleiß", JsonSerializer.Deserialize<JsonElement>("""{"fault":"bearing_wear"}"""));
     }
+}
+
+public sealed class BrokenGateway : IInvestigationGateway
+{
+    public IAsyncEnumerable<AgentEvent> InvestigateAsync(Incident incident, CancellationToken ct) =>
+        throw new InvalidOperationException("bug");
 }
 
 public sealed class ApiTests : IDisposable
@@ -115,11 +123,68 @@ public sealed class ApiTests : IDisposable
     {
         Uri location;
         await using (var first = new ApiFactory(_database, new FakeGateway(new TaskCompletionSource().Task)))
-            location = await CreateAsync(first.CreateClient());
+        {
+            var before = first.CreateClient();
+            location = await CreateAsync(before);
+            using var open = await before.GetAsync($"{location}/events", HttpCompletionOption.ResponseHeadersRead);
+            using var reader = new StreamReader(await open.Content.ReadAsStreamAsync());
+            Assert.Equal("id: 1", await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        }
 
         await using var second = new ApiFactory(_database, new FakeGateway());
-        var stream = await second.CreateClient().GetStringAsync($"{location}/events");
-        Assert.Contains("event: report", stream);
+        var client = second.CreateClient();
+        // The client saw step 1 before the restart and must get the complete second run.
+        client.DefaultRequestHeaders.Add("Last-Event-ID", "1");
+        var stream = await client.GetStringAsync($"{location}/events");
+        Assert.StartsWith("id: 2\nevent: plan\n", stream);
+        Assert.Contains("id: 3\nevent: report\n", stream);
+    }
+
+    [Fact]
+    public async Task Unexpected_error_ends_the_investigation_instead_of_leaving_it_open()
+    {
+        await using var factory = new ApiFactory(_database, new BrokenGateway());
+        var client = factory.CreateClient();
+        var location = await CreateAsync(client);
+        Assert.Contains("event: error", await client.GetStringAsync($"{location}/events"));
+        var incident = await client.GetFromJsonAsync<JsonElement>(location);
+        Assert.Equal("Failed", incident.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Idle_stream_sends_heartbeats_and_still_delivers_every_step()
+    {
+        var hold = new TaskCompletionSource();
+        await using var factory = new ApiFactory(_database, new FakeGateway(hold.Task), heartbeat: 0.05);
+        var client = factory.CreateClient();
+        var location = await CreateAsync(client);
+        using var response = await client.GetAsync($"{location}/events", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        for (var beats = 0; beats < 3;)
+            if (await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) == ": waiting") beats++;
+        hold.SetResult();
+        Assert.Contains("id: 2\nevent: report", await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task Many_parallel_incidents_all_complete_with_ordered_steps()
+    {
+        await using var factory = new ApiFactory(_database, new FakeGateway());
+        var client = factory.CreateClient();
+        var streams = await Task.WhenAll(Enumerable.Range(0, 50).Select(async _ =>
+            await client.GetStringAsync($"{await CreateAsync(client)}/events")));
+        Assert.All(streams, s => Assert.Matches("^(: waiting\n\n)*id: 1\nevent: plan\n[^~]*id: 2\nevent: report\n", s));
+        var statistics = await client.GetFromJsonAsync<Statistics>("/api/statistics");
+        Assert.Equal(50, statistics!.Completed);
+    }
+
+    [Fact]
+    public async Task Responses_carry_security_headers()
+    {
+        await using var factory = new ApiFactory(_database, new FakeGateway());
+        var response = await factory.CreateClient().GetAsync("/health");
+        Assert.Contains("default-src 'self'", response.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
     }
 
     [Fact]

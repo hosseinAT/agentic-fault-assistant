@@ -19,6 +19,12 @@ export function useInvestigation(id: Ref<string>) {
     steps.value.flatMap((step) => (step.type === 'observation' && 'series' in step.data ? [step.data] : [])),
   )
 
+  function add(step: Step) {
+    // Every run begins with a plan. A second one means the server restarted the investigation.
+    if (step.type === 'plan') steps.value = []
+    steps.value.push(step)
+  }
+
   async function load() {
     controller.abort()
     const { signal } = (controller = new AbortController())
@@ -29,7 +35,7 @@ export function useInvestigation(id: Ref<string>) {
       const first = await api.get(id.value)
       if (signal.aborted) return
       incident.value = first
-      await followIncident(first.id, { signal, onStep: (step) => steps.value.push(step) })
+      await followIncident(first.id, { signal, onStep: add })
       if (signal.aborted) return
       const final = await api.get(first.id)
       if (!signal.aborted) incident.value = final

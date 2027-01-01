@@ -48,14 +48,30 @@ def make_agent(telemetry=None, planner=None):
 def test_analysis_classifies_each_state(change, expected):
     rng = np.random.default_rng(1)
     reference, current = rng.normal(50, 1, 300), rng.normal(50, 1, 300)
-    assert analyze(Window(reference, change(current, rng))).state is expected
+    assert analyze(Window(reference, change(current, rng)), 1.0).state is expected
 
 
 def test_single_outliers_do_not_change_the_state():
     rng = np.random.default_rng(2)
     current = rng.normal(50, 1, 300)
     current[-5:] = 500
-    assert analyze(Window(rng.normal(50, 1, 300), current)).state is State.NORMAL
+    assert analyze(Window(rng.normal(50, 1, 300), current), 1.0).state is State.NORMAL
+
+
+def test_one_step_of_a_coarse_sensor_is_not_a_fault():
+    """Regression: whole degrees gave zero measured noise, so 58 -> 59 °C looked like a fault."""
+    rng = np.random.default_rng(0)
+    reference, current = np.round(rng.normal(58, 0.25, 360)), np.round(rng.normal(58, 0.25, 360))
+    current[240:] = np.round(rng.normal(58.6, 0.25, 120))
+    noise = SIGNALS["bearing_temp"].noise
+    assert analyze(Window(reference, current), noise).state is State.NORMAL
+    assert analyze(Window(reference, current + 8), noise).state is State.HIGH
+
+
+def test_window_rejects_nan():
+    """Regression: a single NaN hid a clear fault behind the state "normal"."""
+    with pytest.raises(ValueError):
+        Window(np.ones(3), np.array([1.0, np.nan, 1.0]))
 
 
 # --- diagnostic model and planner ----------------------------------------------
@@ -171,19 +187,40 @@ def test_evaluation_quality_gate():
     assert np.mean([r.predicted not in (None, HEALTHY) for r in healthy]) <= 0.10
 
 
+def test_evaluation_survives_wrong_assumptions():
+    results = run(InformationGainPlanner(), per_fault=40, seed=3, deviating=True)
+    assert np.mean([r.predicted == r.truth for r in results]) >= 0.5
+
+
 # --- CSV telemetry ------------------------------------------------------------
 
 
-def test_csv_splits_reference_and_current(tmp_path):
-    with (tmp_path / "M-1.csv").open("w", newline="") as handle:
+def write_csv(path, values, signal="oil_temp"):
+    """One value per minute, starting one hour before the incident window."""
+    with path.open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["timestamp", "signal", "value"])
-        for minute in range(120):
+        for minute, value in values:
             time = START - timedelta(hours=1) + timedelta(minutes=minute)
-            writer.writerow([time.isoformat(), "oil_temp", 40 if minute < 60 else 70])
+            writer.writerow([time.isoformat(), signal, value])
+
+
+def test_csv_splits_sorts_and_skips_gaps(tmp_path):
+    values = [(m, m) for m in reversed(range(120)) if m != 70] + [(70, ""), (71, "nan")]
+    write_csv(tmp_path / "M-1.csv", values)
     window = CsvTelemetry(tmp_path).read("M-1", "oil_temp", START, END)
-    assert set(window.reference) == {40}
-    assert set(window.current) == {70}
+    assert list(window.reference) == list(range(60))
+    assert list(window.current) == [m for m in range(60, 120) if m != 70]
+
+
+@pytest.mark.parametrize("text", ["timestamp,signal,value\nx,oil_temp,1\n", "signal\noil_temp\n"])
+def test_broken_csv_ends_in_a_report_without_diagnosis(tmp_path, text):
+    (tmp_path / "M-1.csv").write_text(text)
+    agent = make_agent(CsvTelemetry(tmp_path))
+    report = list(agent.investigate("M-1", "Vibration", START, END))[-1]
+    assert report.type == "report"
+    assert report.data["fault"] is None
+    assert "oil_temp" in report.data["unavailableSignals"]
 
 
 @pytest.mark.parametrize("machine", ["../secret", "missing"])

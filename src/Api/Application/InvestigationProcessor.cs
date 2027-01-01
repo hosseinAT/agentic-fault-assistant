@@ -3,7 +3,7 @@ using AgenticFaultAssistant.Api.Domain;
 
 namespace AgenticFaultAssistant.Api.Application;
 
-/// <summary>Runs one investigation and records every step before it is published.</summary>
+/// <summary>Runs one investigation and records every step before it is published. Use one instance per incident.</summary>
 public sealed class InvestigationProcessor(
     IIncidentRepository repository,
     IInvestigationGateway gateway,
@@ -11,17 +11,15 @@ public sealed class InvestigationProcessor(
     TimeProvider clock,
     ILogger<InvestigationProcessor> logger)
 {
+    private int? _sequence;
+
     public async Task ProcessAsync(Guid incidentId, CancellationToken ct)
     {
         var incident = await repository.GetAsync(incidentId, ct);
         if (incident is null || incident.IsFinished) return;
 
-        // An interrupted run starts over, so its partial events must go.
-        await repository.ClearEventsAsync(incidentId, ct);
         incident.Start();
         await repository.SaveAsync(ct);
-
-        var sequence = 0;
         try
         {
             await foreach (var step in gateway.InvestigateAsync(incident, ct))
@@ -33,7 +31,7 @@ public sealed class InvestigationProcessor(
                         : null;
                     incident.Complete(step.Data.GetRawText(), fault);
                 }
-                await RecordAsync(step.Type, step.Message, step.Data.GetRawText());
+                await RecordAsync(incidentId, step.Type, step.Message, step.Data.GetRawText(), ct);
                 if (incident.IsFinished) return;
             }
             throw new AgentUnavailableException("The agent ended the stream without a report.");
@@ -41,15 +39,28 @@ public sealed class InvestigationProcessor(
         catch (AgentUnavailableException error)
         {
             logger.LogError(error, "Investigation {IncidentId} failed", incidentId);
-            incident.Fail();
-            await RecordAsync(InvestigationEvent.Error, "Der Analysedienst ist nicht verfügbar.", "{}");
+            await AbortAsync(incidentId, "Der Analysedienst ist nicht verfügbar.", ct);
         }
+    }
 
-        async Task RecordAsync(string type, string message, string data)
-        {
-            var entry = new InvestigationEvent(incidentId, ++sequence, type, message, data, clock.GetUtcNow());
-            await repository.AddEventAsync(entry, ct);
-            bus.Publish(entry);
-        }
+    /// <summary>Ends an investigation as failed, so that nobody waits for a result that never comes.</summary>
+    public async Task AbortAsync(Guid incidentId, string message, CancellationToken ct)
+    {
+        var incident = await repository.GetAsync(incidentId, ct);
+        if (incident is null || incident.IsFinished) return;
+        incident.Start();
+        incident.Fail();
+        await RecordAsync(incidentId, InvestigationEvent.Error, message, "{}", ct);
+    }
+
+    // A resumed run continues the numbering of the interrupted one. Clients that reconnect with
+    // Last-Event-ID therefore see every step of the new run, which begins with a "plan" event.
+    private async Task RecordAsync(Guid incidentId, string type, string message, string data, CancellationToken ct)
+    {
+        _sequence ??= await repository.GetLastSequenceAsync(incidentId, ct);
+        _sequence++;
+        var entry = new InvestigationEvent(incidentId, _sequence.Value, type, message, data, clock.GetUtcNow());
+        await repository.AddEventAsync(entry, ct);
+        bus.Publish(entry);
     }
 }
