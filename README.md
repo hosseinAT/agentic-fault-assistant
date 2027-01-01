@@ -2,7 +2,7 @@
 
 Ein KI-Agent, der Störungen an Industriemaschinen schrittweise untersucht. Er wählt selbst, welchen Messwert er als Nächstes prüft, aktualisiert seine Hypothesen und liefert eine begründete Diagnose mit Prüfschritten.
 
-**ASP.NET Core 8 · Python/FastAPI · SSE-Streaming · EF Core/SQLite · Docker · Kubernetes**
+**Vue 3/TypeScript · ASP.NET Core 8 · Python/FastAPI · SSE-Streaming · EF Core/SQLite · Docker · Kubernetes**
 
 ![Oberfläche mit einer abgeschlossenen Untersuchung](docs/dashboard.png)
 
@@ -32,7 +32,7 @@ Optional wählt ein Sprachmodell das nächste Signal. Es kann nur aus der Liste 
 
 ```mermaid
 flowchart LR
-  UI[Weboberfläche] -->|REST| API[ASP.NET Core API]
+  UI[Vue-Oberfläche] -->|REST| API[ASP.NET Core API]
   API -->|SSE| UI
   API --> DB[(SQLite)]
   API --> Q[Queue und Worker]
@@ -40,6 +40,20 @@ flowchart LR
   A --> T[Telemetrie: Simulator oder CSV]
   A --> K[Wissensbasis]
 ```
+
+## Oberfläche
+
+Vue 3 mit TypeScript, Composition API, Pinia und Vue Router:
+
+- **Übersicht** mit Kennzahlen, Meldeformular und den letzten Störungen
+- **Störungsliste** mit Filtern nach Maschine und Status
+- **Untersuchung live**: Hypothesen, Verlauf und Messkurven aktualisieren sich, während der Agent arbeitet
+- **Rückmeldung**: Die tatsächliche Ursache wird eingetragen, daraus entsteht die Trefferquote
+- Verbindungsabbrüche setzen den Stream an der letzten Stelle fort
+- Diagramme als eigene SVG-Komponente, mit Tastatur bedienbar, dazu eine Tabellenansicht
+- Heller und dunkler Modus, auch für schmale Bildschirme
+
+![Störungsübersicht](docs/overview.png)
 
 Entscheidungen und Grenzen: [docs/architektur.md](docs/architektur.md)
 
@@ -53,7 +67,7 @@ API_KEY=mein-schluessel docker compose -f deploy/docker/compose.yaml up --build
 
 Danach `http://localhost:8080` öffnen und den Schlüssel eintragen.
 
-Ohne Docker, mit .NET 8 SDK und Python 3.11+, in zwei Terminals:
+Ohne Docker, mit .NET 8 SDK, Python 3.11+ und Node.js 22, in drei Terminals:
 
 ```bash
 cd services/agent && pip install -e ".[dev]" && uvicorn --factory fault_agent.api:create_app --port 8090
@@ -63,7 +77,11 @@ cd services/agent && pip install -e ".[dev]" && uvicorn --factory fault_agent.ap
 cd src/Api && ASPNETCORE_ENVIRONMENT=Development dotnet run --urls http://localhost:8080
 ```
 
-Die API-Beschreibung liegt dann unter `http://localhost:8080/swagger`.
+```bash
+cd frontend && npm ci && npm run dev
+```
+
+Die Oberfläche läuft dann unter `http://localhost:5173`. Die API-Beschreibung liegt unter `http://localhost:8080/swagger`.
 
 ## API
 
@@ -91,13 +109,22 @@ cd services/agent && pytest && python -m fault_agent.evaluation
 API_KEY=mein-schluessel python3 scripts/smoke_test.py http://localhost:8080
 ```
 
-28 .NET-Tests (xUnit, Moq, Integrationstests mit echter SQLite-Datei) und 94 Python-Tests. Der Smoke-Test prüft das laufende Gesamtsystem.
+```bash
+cd frontend && npm run lint && npm test
+```
+
+```bash
+cd frontend && npx playwright install chromium && API_KEY=mein-schluessel npm run e2e
+```
+
+28 .NET-Tests (xUnit, Moq, Integrationstests mit echter SQLite-Datei), 95 Python-Tests und 21 Frontend-Tests (Vitest). Smoke-Test und Browsertest (Playwright) prüfen das laufende Gesamtsystem.
 
 ## Struktur
 
 ```text
-src/Api            Domain, Application, Infrastructure, Endpoints, Weboberfläche
+src/Api            Domain, Application, Infrastructure, Endpoints
 src/Api.Tests      Unit- und Integrationstests
+frontend           Vue-Oberfläche mit Unit- und Browsertests
 services/agent     Agent, Signalanalyse, Wissensbasis, Auswertung
 deploy             Docker Compose und Kubernetes
 docs               Architektur, Betrieb, Auswertung

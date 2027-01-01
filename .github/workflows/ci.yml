@@ -22,13 +22,28 @@ jobs:
       - run: ruff check . && ruff format --check .
       - run: mypy
       - run: pytest --cov=fault_agent
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
   end-to-end:
-    needs: [api, agent]
+    needs: [api, agent, frontend]
     runs-on: ubuntu-latest
     env: { API_KEY: ci-key }
     steps:
       - uses: actions/checkout@v4
       - run: docker compose -f deploy/docker/compose.yaml up --build --detach --wait
       - run: python3 scripts/smoke_test.py http://localhost:8080
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && npx playwright install --with-deps chromium && npm run e2e
+        working-directory: frontend
       - if: failure()
         run: docker compose -f deploy/docker/compose.yaml logs

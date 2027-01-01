@@ -5,3 +5,5 @@
 **/*.egg-info
 **/*.db
 .git
+**/node_modules
+src/Api/wwwroot

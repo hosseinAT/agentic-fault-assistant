@@ -7,11 +7,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+import numpy as np
+
 from .analysis import Finding, analyze
 from .domain import FAULTS, HEALTHY, SIGNALS, State
 from .planner import Belief, Planner, update
 from .retrieval import KnowledgeBase
-from .telemetry import TelemetrySource, TelemetryUnavailable
+from .telemetry import Array, TelemetrySource, TelemetryUnavailable
 
 CONCLUSIVE = 0.70
 SAFETY_NOTICE = (
@@ -68,22 +70,28 @@ class InvestigationAgent:
             spec = SIGNALS[signal]
             yield Event("tool_call", f"Prüfe {spec.label}", {"signal": signal})
             try:
-                finding = analyze(self._telemetry.read(machine_id, signal, start, end))
+                window = self._telemetry.read(machine_id, signal, start, end)
             except TelemetryUnavailable as error:
                 unavailable.append(signal)
                 yield Event("observation", str(error), {"signal": signal, "state": "unavailable"})
                 continue
-            findings[signal] = finding
+            finding = findings[signal] = analyze(window)
             belief = update(belief, signal, finding.state)
             yield Event(
                 "observation",
-                f"{spec.label} {STATE_TEXT[finding.state]}: {finding.current_level:.1f} "
-                f"{spec.unit} (Referenz {finding.reference_level:.1f} {spec.unit})",
+                f"{spec.label} {STATE_TEXT[finding.state]}: {_german(finding.current_level)} "
+                f"{spec.unit} (Referenz {_german(finding.reference_level)} {spec.unit})",
                 {
                     "signal": signal,
                     "state": finding.state.value,
                     "current": round(finding.current_level, 3),
                     "reference": round(finding.reference_level, 3),
+                    "unit": spec.unit,
+                    "label": spec.label,
+                    "series": {
+                        "reference": _thin(window.reference),
+                        "current": _thin(window.current),
+                    },
                     "hypotheses": _ranked(belief),
                 },
             )
@@ -122,6 +130,16 @@ class InvestigationAgent:
                 "humanApprovalRequired": True,
             },
         )
+
+
+def _german(value: float) -> str:
+    return f"{value:.1f}".replace(".", ",")
+
+
+def _thin(values: Array, limit: int = 60) -> list[float]:
+    """Picks evenly spaced samples. Averaging would hide the very instability we look for."""
+    picked = np.linspace(0, len(values) - 1, min(limit, len(values))).round().astype(int)
+    return [round(float(v), 3) for v in values[picked]]
 
 
 def _ranked(belief: Belief, limit: int = 3) -> list[dict[str, Any]]:

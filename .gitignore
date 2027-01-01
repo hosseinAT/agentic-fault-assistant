@@ -14,3 +14,8 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+node_modules/
+src/Api/wwwroot/
+frontend/coverage/
+frontend/test-results/
+frontend/playwright-report/

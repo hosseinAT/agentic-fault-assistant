@@ -150,6 +150,12 @@ def test_actions_come_from_the_cited_document():
     assert report["safetyNotice"]
 
 
+def test_observations_carry_a_plottable_series():
+    events = list(make_agent().investigate("PRESS-07", "Vibration", START, END))
+    series = next(e for e in events if e.type == "observation").data["series"]
+    assert len(series["reference"]) == len(series["current"]) == 60
+
+
 def test_unknown_machine_gives_no_diagnosis():
     report = list(make_agent().investigate("NOPE-1", "Vibration", START, END))[-1].data
     assert report["conclusive"] is False

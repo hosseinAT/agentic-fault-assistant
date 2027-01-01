@@ -58,6 +58,9 @@ if (app.Environment.IsDevelopment())
 }
 app.MapHealthChecks("/health");
 app.MapIncidents();
+// Unknown API paths must stay a 404. Every other path belongs to the Vue router.
+app.MapFallback("/api/{**path}", () => Results.NotFound());
+app.MapFallbackToFile("index.html");
 await app.RunAsync();
 
 public partial class Program;
